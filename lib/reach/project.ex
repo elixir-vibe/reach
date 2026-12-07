@@ -20,7 +20,7 @@ defmodule Reach.Project do
       )
   """
 
-  alias Reach.{DependencySummary, Frontend, IR, Plugin}
+  alias Reach.{DependencySummary, Frontend, IR, Plugin, SystemDependence}
   alias Reach.IR.Counter
 
   import Reach.IR.Helpers, only: [module_from_path: 1]
@@ -383,22 +383,31 @@ defmodule Reach.Project do
     timeout = Keyword.get(opts, :build_timeout, :infinity)
     max_concurrency = Keyword.get(opts, :build_concurrency, System.schedulers_online())
 
+    parsed = List.to_tuple(parsed_modules)
+
+    # Workers return detached SDGs, and node maps are rebuilt here from this
+    # process's IR trees: copying them back would duplicate every IR subtree
+    # once per ancestor.
     parsed_modules
+    |> Enum.with_index()
     |> Task.async_stream(
-      fn {module_name, _path, ir_nodes} ->
+      fn {{module_name, _path, ir_nodes}, index} ->
         sdg =
-          Reach.SystemDependence.build(ir_nodes,
+          SystemDependence.build(ir_nodes,
             module: module_name,
             summaries: summaries
           )
 
-        {module_name, sdg}
+        {index, SystemDependence.detach_nodes(sdg, ir_nodes)}
       end,
       max_concurrency: max_concurrency,
       ordered: false,
       timeout: timeout
     )
-    |> Map.new(fn {:ok, result} -> result end)
+    |> Map.new(fn {:ok, {index, detached}} ->
+      {module_name, _path, ir_nodes} = elem(parsed, index)
+      {module_name, SystemDependence.attach_nodes(detached, ir_nodes, module: module_name)}
+    end)
   end
 
   defp merge_project(module_sdgs, opts) do
@@ -415,7 +424,7 @@ defmodule Reach.Project do
 
         # Re-add call edges with cross-module awareness
         graph =
-          Reach.SystemDependence.add_call_edges_with_externals(
+          SystemDependence.add_call_edges_with_externals(
             sdg.graph,
             all_nodes,
             func_defs,

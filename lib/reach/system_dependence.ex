@@ -35,7 +35,7 @@ defmodule Reach.SystemDependence do
   def build(ir_nodes, opts \\ []) do
     module_name = Keyword.get(opts, :module)
     all_nodes = IR.all_nodes(ir_nodes)
-    node_map = Map.new(all_nodes, fn n -> {n.id, n} end)
+    node_map = node_map(all_nodes)
 
     func_defs = CallGraph.collect_function_defs(all_nodes, module_name)
     call_graph = CallGraph.build(ir_nodes, module: module_name, all_nodes: all_nodes)
@@ -89,6 +89,53 @@ defmodule Reach.SystemDependence do
   end
 
   @doc """
+  Strips an SDG built from `ir_nodes` down to what cannot be rebuilt from them,
+  so it can be sent to another process cheaply.
+
+  Message passing copies terms without preserving sharing, and every IR node
+  embeds its whole `children` subtree, so a copied node map duplicates each
+  subtree once per ancestor. Rebuild the SDG with `attach_nodes/3` in the
+  receiving process, from the same IR it already holds.
+  """
+  @spec detach_nodes(t(), [Node.t()]) :: map()
+  def detach_nodes(%__MODULE__{} = sdg, ir_nodes) do
+    tree_nodes = ir_nodes |> IR.all_nodes() |> node_map()
+
+    %{
+      graph: sdg.graph,
+      call_graph: sdg.call_graph,
+      function_graphs: Map.new(sdg.function_pdgs, fn {id, pdg} -> {id, pdg.graph} end),
+      extra_nodes: Map.reject(sdg.nodes, fn {id, node} -> Map.get(tree_nodes, id) === node end)
+    }
+  end
+
+  @doc """
+  Rebuilds an SDG detached with `detach_nodes/2` from the IR it was built from.
+
+  The rebuilt node maps share subtrees with `ir_nodes`. Pass the same
+  `:module` option given to `build/2`.
+  """
+  @spec attach_nodes(map(), [Node.t()], keyword()) :: t()
+  def attach_nodes(detached, ir_nodes, opts \\ []) do
+    all_nodes = IR.all_nodes(ir_nodes)
+
+    function_pdgs =
+      all_nodes
+      |> CallGraph.collect_function_defs(Keyword.get(opts, :module))
+      |> Map.new(fn {func_id, func_node} ->
+        graph = Map.fetch!(detached.function_graphs, func_id)
+        {func_id, function_pdg_entry(func_node, graph)}
+      end)
+
+    %__MODULE__{
+      graph: detached.graph,
+      function_pdgs: function_pdgs,
+      call_graph: detached.call_graph,
+      nodes: all_nodes |> node_map() |> Map.merge(detached.extra_nodes)
+    }
+  end
+
+  @doc """
   Context-sensitive backward slice using Horwitz-Reps-Binkley two-phase algorithm.
 
   Phase 1: slice backward in calling context — follow call edges down,
@@ -127,14 +174,17 @@ defmodule Reach.SystemDependence do
       control_deps = ControlDependence.build(flow)
       data_deps = DataDependence.build(func_node)
 
-      all_func_nodes = IR.all_nodes(func_node)
-      node_map = Map.new(all_func_nodes, fn n -> {n.id, n} end)
-
       merged = Reach.Graph.merge([control_deps, data_deps])
 
-      {func_id, %{graph: merged, nodes: node_map, func_def: func_node}}
+      {func_id, function_pdg_entry(func_node, merged)}
     end)
   end
+
+  defp function_pdg_entry(func_node, graph) do
+    %{graph: graph, nodes: func_node |> IR.all_nodes() |> node_map(), func_def: func_node}
+  end
+
+  defp node_map(nodes), do: Map.new(nodes, fn n -> {n.id, n} end)
 
   defp merge_function_pdgs(function_pdgs) do
     function_pdgs
