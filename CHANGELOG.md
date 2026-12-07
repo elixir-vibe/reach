@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Project loading no longer copies per-module node maps out of the parallel SDG build workers. The copies lost term sharing and duplicated every IR subtree once per ancestor, inflating memory on large projects.
+
 ## 2.8.4 - 2026-09-13
 
 ### Fixed

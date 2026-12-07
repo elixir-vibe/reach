@@ -45,6 +45,46 @@ defmodule Reach.ProjectTest do
       assert map_size(project.nodes) > 0
     end
 
+    test "module SDG node maps share subtrees with the IR tree" do
+      path =
+        write_file("lib/nested.ex", """
+        defmodule Nested do
+          def run(items, opts) do
+            Enum.map(items, fn item ->
+              case Keyword.get(opts, :mode) do
+                :fast ->
+                  if item > 0 do
+                    for x <- [item, item * 2], x > 1, do: {x, x + 1}
+                  else
+                    Enum.reduce(item, 0, fn y, acc -> acc + y * 2 end)
+                  end
+
+                _ ->
+                  with {:ok, v} <- fetch(item), {:ok, w} <- fetch(v), do: v + w
+              end
+            end)
+          end
+
+          defp fetch(item), do: {:ok, item}
+        end
+        """)
+
+      project = Project.from_sources([path])
+      sdg = Map.fetch!(project.modules, Nested)
+      pdg = Map.fetch!(sdg.function_pdgs, {Nested, :run, 2})
+
+      assert shared_size(sdg.nodes) <= 2 * :erts_debug.flat_size(strip_children(sdg.nodes))
+      assert shared_size(pdg.nodes) <= 2 * :erts_debug.flat_size(strip_children(pdg.nodes))
+      assert shared_size({sdg.nodes, pdg.nodes}) < shared_size(sdg.nodes) * 2
+      assert pdg.func_def === Map.fetch!(sdg.nodes, pdg.func_def.id)
+
+      direct = Reach.SystemDependence.build(ir_roots(sdg.nodes), module: Nested)
+
+      assert sdg.nodes == direct.nodes
+      assert sdg.function_pdgs == direct.function_pdgs
+      assert sdg.call_graph == direct.call_graph
+    end
+
     test "allocates deterministic node ID ranges per source file" do
       first =
         write_file("lib/first.ex", """
@@ -277,6 +317,20 @@ defmodule Reach.ProjectTest do
       # Should have cross-module call edges
       assert :call in labels or :parameter_in in labels or :summary in labels
     end
+  end
+
+  defp shared_size(term), do: :erts_debug.size(term)
+
+  defp strip_children(nodes),
+    do: Map.new(nodes, fn {id, node} -> {id, %{node | children: []}} end)
+
+  defp ir_roots(nodes) do
+    child_ids = for {_id, node} <- nodes, child <- node.children, into: MapSet.new(), do: child.id
+
+    nodes
+    |> Map.values()
+    |> Enum.reject(&MapSet.member?(child_ids, &1.id))
+    |> Enum.sort_by(& &1.id)
   end
 
   defp ids_for_file(project, file) do
