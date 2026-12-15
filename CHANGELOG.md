@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Effect inference now decodes each dependency module's typespecs and inferred type signatures once per inference run instead of once per looked-up function, making cold project effect inference about 2.5× faster.
+
 ## 2.8.4 - 2026-09-13
 
 ### Fixed

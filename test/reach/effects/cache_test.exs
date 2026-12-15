@@ -29,6 +29,60 @@ defmodule Reach.Effects.CacheTest do
     end
   end
 
+  @tag :tmp_dir
+  test "typespecs added by a recompile are used in the same VM", %{tmp_dir: tmp_dir} do
+    module = :"Elixir.Reach.Effects.CacheTest.Reloaded#{System.unique_integer([:positive])}"
+    on_exit(fn -> :code.del_path(String.to_charlist(tmp_dir)) end)
+
+    # apply/3 keeps g/1 unknown unless its typespec says otherwise.
+    load_module(module, tmp_dir, """
+    @spec f() :: map()
+    def f, do: %{}
+    def g(x), do: apply(x, :run, [])
+    """)
+
+    assert Reach.Effects.classify(remote_call(module, :f, 0), []) == :pure
+
+    load_module(module, tmp_dir, """
+    @spec f() :: map()
+    def f, do: %{}
+    @spec g(term()) :: map()
+    def g(x), do: apply(x, :run, [])
+    """)
+
+    assert Reach.Effects.classify(remote_call(module, :g, 1), []) == :pure
+  end
+
+  defp load_module(module, dir, body) do
+    source = "defmodule #{inspect(module)} do\n#{body}\nend"
+
+    # Typespecs are read from debug info, which test runs may compile without.
+    previous = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, true)
+
+    [{^module, binary}] =
+      try do
+        Code.compile_string(source)
+      after
+        Code.put_compiler_option(:debug_info, previous)
+      end
+
+    path = Path.join(dir, "#{module}.beam")
+    File.write!(path, binary)
+    :code.add_patha(String.to_charlist(dir), :nocache)
+    :code.purge(module)
+    :code.delete(module)
+    {:module, ^module} = :code.load_abs(String.to_charlist(Path.rootname(path)))
+  end
+
+  defp remote_call(module, function, arity) do
+    %Reach.IR.Node{
+      id: 0,
+      type: :call,
+      meta: %{module: module, function: function, arity: arity, kind: :remote}
+    }
+  end
+
   test "concurrent first callers share an initialized cache owner" do
     results =
       1..@concurrent_workers
