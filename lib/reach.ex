@@ -610,7 +610,9 @@ defmodule Reach do
   """
   @spec dead_code(graph()) :: [Node.t()]
   def dead_code(graph) do
-    observables = observable_nodes(graph)
+    # Classifying without a plugin list re-detects plugins for every node.
+    plugins = Effects.default_plugins()
+    observables = observable_nodes(graph, plugins)
     observable_ids = MapSet.new(observables, & &1.id)
 
     alive_ids =
@@ -624,15 +626,15 @@ defmodule Reach do
     # Also mark parents of alive nodes as alive
     alive_ids = expand_alive_to_parents(all, alive_ids)
 
-    find_dead_nodes(all, alive_ids)
+    find_dead_nodes(all, alive_ids, plugins)
   end
 
-  defp observable_nodes(graph) do
+  defp observable_nodes(graph, plugins) do
     ret_ids = return_node_ids(graph)
 
     nodes(graph)
     |> Enum.filter(fn node ->
-      not pure?(node) or MapSet.member?(ret_ids, node.id)
+      not Effects.pure?(node, plugins) or MapSet.member?(ret_ids, node.id)
     end)
   end
 
@@ -963,13 +965,13 @@ defmodule Reach do
 
   defp expand_match_children(_, alive), do: alive
 
-  defp find_dead_nodes(all_nodes, alive_ids) do
-    impure_ids = collect_impure_ids(all_nodes)
+  defp find_dead_nodes(all_nodes, alive_ids, plugins) do
+    impure_ids = collect_impure_ids(all_nodes, plugins)
     guard_ids = collect_guard_ids(all_nodes)
     cond_ids = collect_cond_condition_ids(all_nodes)
 
     all_nodes
-    |> Enum.filter(&candidate_for_dead?/1)
+    |> Enum.filter(&candidate_for_dead?(&1, plugins))
     |> Enum.reject(fn node ->
       MapSet.member?(impure_ids, node.id) or
         MapSet.member?(alive_ids, node.id) or
@@ -1007,10 +1009,10 @@ defmodule Reach do
     MapSet.new(cond_conditions ++ comprehension_ids, & &1.id)
   end
 
-  defp collect_impure_ids(all_nodes) do
+  defp collect_impure_ids(all_nodes, plugins) do
     all_nodes
     |> Enum.filter(fn node ->
-      node.type == :call and not pure?(node)
+      node.type == :call and not Effects.pure?(node, plugins)
     end)
     |> Enum.flat_map(fn node ->
       Reach.IR.all_nodes(node) |> Enum.map(& &1.id)
@@ -1018,12 +1020,13 @@ defmodule Reach do
     |> MapSet.new()
   end
 
-  defp candidate_for_dead?(%Node{type: t} = node)
+  defp candidate_for_dead?(%Node{type: t} = node, plugins)
        when t in [:call, :binary_op, :unary_op, :match] do
-    pure?(node) and not compiler_directive?(node) and not pattern_context?(node)
+    Effects.pure?(node, plugins) and not compiler_directive?(node) and
+      not pattern_context?(node)
   end
 
-  defp candidate_for_dead?(_), do: false
+  defp candidate_for_dead?(_node, _plugins), do: false
 
   @compiler_directives [
     :import,

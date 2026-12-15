@@ -60,9 +60,19 @@ defmodule Reach.Smell.Checks.RedundantComputation do
 
   @pattern_operators [:|, :{}, :@, :"::", :<<>>, :size]
 
-  defp findings(func) do
+  # Classifying without a plugin list re-detects plugins for every call node.
+  @impl true
+  def run(project) do
+    plugins = Effects.default_plugins()
+
+    project
+    |> Helpers.function_defs()
+    |> Enum.flat_map(&findings(&1, plugins))
+  end
+
+  defp findings(func, plugins) do
     func
-    |> collect_sequential_blocks()
+    |> collect_sequential_blocks(plugins)
     |> Enum.flat_map(&find_redundant_in_block/1)
   end
 
@@ -74,8 +84,8 @@ defmodule Reach.Smell.Checks.RedundantComputation do
     end)
   end
 
-  defp collect_sequential_blocks(node) do
-    calls = collect_block_calls(node, []) |> Enum.reverse()
+  defp collect_sequential_blocks(node, plugins) do
+    calls = node |> collect_block_calls([], plugins) |> Enum.reverse()
 
     nested =
       (node.children || [])
@@ -84,10 +94,10 @@ defmodule Reach.Smell.Checks.RedundantComputation do
           type when type in [:case, :fn] ->
             child.children
             |> Enum.filter(&(&1.type == :clause))
-            |> Enum.flat_map(&collect_sequential_blocks/1)
+            |> Enum.flat_map(&collect_sequential_blocks(&1, plugins))
 
           :clause ->
-            collect_sequential_blocks(child)
+            collect_sequential_blocks(child, plugins)
 
           _ ->
             []
@@ -115,8 +125,8 @@ defmodule Reach.Smell.Checks.RedundantComputation do
 
   @excluded_kinds MapSet.new([:attribute, :field_access, :binary_size])
 
-  defp redundancy_candidate?(node) do
-    eligible_call?(node) and pure_source_call?(node)
+  defp redundancy_candidate?(node, plugins) do
+    eligible_call?(node) and pure_source_call?(node, plugins)
   end
 
   defp eligible_call?(node) do
@@ -125,20 +135,20 @@ defmodule Reach.Smell.Checks.RedundantComputation do
       node.meta[:kind] not in @excluded_kinds and node.meta[:module] != Access
   end
 
-  defp pure_source_call?(node) do
-    not generated_source_call?(node) and Effects.pure?(node) and not formatting_call?(node) and
-      not stateful_helper?(node)
+  defp pure_source_call?(node, plugins) do
+    not generated_source_call?(node) and Effects.pure?(node, plugins) and
+      not formatting_call?(node) and not stateful_helper?(node)
   end
 
   defp generated_source_call?(%{meta: %{origin: %{generated?: true}}}), do: true
   defp generated_source_call?(_node), do: false
 
-  defp collect_block_calls(node, acc) do
-    acc = if redundancy_candidate?(node), do: [node | acc], else: acc
+  defp collect_block_calls(node, acc, plugins) do
+    acc = if redundancy_candidate?(node, plugins), do: [node | acc], else: acc
 
     node.children
     |> Enum.reject(&(&1.type in [:case, :fn, :clause]))
-    |> Enum.reduce(acc, &collect_block_calls/2)
+    |> Enum.reduce(acc, &collect_block_calls(&1, &2, plugins))
   end
 
   defp find_same_arg_calls(calls) do
