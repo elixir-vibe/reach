@@ -12,6 +12,7 @@ defmodule Reach.Effects do
 
   @dependency_collection_key {__MODULE__, :dependency_collection}
   @local_inference_modules_key {__MODULE__, :local_inference_modules}
+  @module_data_key {__MODULE__, :module_data}
 
   @type effect ::
           :pure
@@ -252,8 +253,28 @@ defmodule Reach.Effects do
       end)
 
     with_local_inference_modules(local_modules, fn ->
-      with_dependency_collection(fn -> do_infer(func_calls, plugins) end)
+      with_dependency_collection(fn -> infer_with_module_data(func_calls, plugins) end)
     end)
+  end
+
+  defp infer_with_module_data(func_calls, plugins) do
+    with_module_data_cache(fn -> do_infer(func_calls, plugins) end)
+  end
+
+  # Decoded module chunks live only for one inference run, so a long-running VM
+  # that recompiles a module never reuses the old version's specs.
+  defp with_module_data_cache(fun) do
+    previous = Process.put(@module_data_key, %{})
+
+    try do
+      fun.()
+    after
+      if is_nil(previous) do
+        Process.delete(@module_data_key)
+      else
+        Process.put(@module_data_key, previous)
+      end
+    end
   end
 
   defp preload_inference_modules(nodes, module_aliases, plugins) do
@@ -894,8 +915,8 @@ defmodule Reach.Effects do
   defp classify_from_spec(module, _function, _arity) when module in @impure_modules, do: nil
 
   defp classify_from_spec(module, function, arity) when is_atom(module) do
-    with {:ok, specs} <- Code.Typespec.fetch_specs(module),
-         {_, clauses} <- List.keyfind(specs, {function, arity}, 0) do
+    with %{} = specs <- module_specs(module),
+         {:ok, clauses} <- Map.fetch(specs, {function, arity}) do
       classify_spec_clauses(clauses, module, function, arity)
     else
       _unavailable -> nil
@@ -905,6 +926,32 @@ defmodule Reach.Effects do
   end
 
   defp classify_from_spec(_, _, _), do: nil
+
+  # Fetching specs decodes the module's whole debug_info chunk, so decode it
+  # once per module during an inference run instead of once per function.
+  defp module_specs(module) do
+    cached_module_data({:specs, module}, fn ->
+      case Code.Typespec.fetch_specs(module) do
+        {:ok, specs} -> Map.new(specs)
+        :error -> nil
+      end
+    end)
+  end
+
+  defp cached_module_data(key, fun) do
+    case Process.get(@module_data_key) do
+      %{^key => data} ->
+        data
+
+      %{} = cache ->
+        data = fun.()
+        Process.put(@module_data_key, Map.put(cache, key, data))
+        data
+
+      nil ->
+        fun.()
+    end
+  end
 
   defp classify_spec_clauses(clauses, module, function, arity) do
     case infer_effect_from_spec(clauses) do
@@ -942,14 +989,24 @@ defmodule Reach.Effects do
     end
 
     defp read_inferred_sig(module, function, arity) do
-      with path when is_list(path) <- :code.which(module),
-           {:ok, {_, [{~c"ExCk", chunk}]}} <- :beam_lib.chunks(path, [~c"ExCk"]),
-           {_version, %{exports: exports}} <- :erlang.binary_to_term(chunk, [:safe]),
-           {_, %{sig: sig}} <- List.keyfind(exports, {function, arity}, 0) do
+      with %{} = exports <- inferred_exports(module),
+           %{sig: sig} <- Map.get(exports, {function, arity}) do
         sig
       else
         _ -> nil
       end
+    end
+
+    defp inferred_exports(module) do
+      cached_module_data({:inferred_exports, module}, fn ->
+        with path when is_list(path) <- :code.which(module),
+             {:ok, {_, [{~c"ExCk", chunk}]}} <- :beam_lib.chunks(path, [~c"ExCk"]),
+             {_version, %{exports: exports}} <- :erlang.binary_to_term(chunk, [:safe]) do
+          Map.new(exports)
+        else
+          _ -> nil
+        end
+      end)
     end
 
     defp returns_ok_atom?(%{dynamic: inner}), do: returns_ok_atom?(inner)
