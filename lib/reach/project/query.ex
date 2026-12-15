@@ -303,6 +303,7 @@ defmodule Reach.Project.Query do
     %{all: func_defs, by_file: by_file} = build_function_location_index(project)
 
     by_name_arity = Enum.group_by(func_defs, fn node -> {node.meta[:name], node.meta[:arity]} end)
+    by_name = Enum.group_by(func_defs, fn node -> node.meta[:name] end)
 
     by_module =
       Enum.group_by(func_defs, fn node ->
@@ -322,6 +323,7 @@ defmodule Reach.Project.Query do
 
     %{
       by_name_arity: by_name_arity,
+      by_name: by_name,
       by_module: by_module,
       by_module_name: by_module_name,
       by_file: by_file,
@@ -434,9 +436,9 @@ defmodule Reach.Project.Query do
 
   defp find_in_file_with_defaults(index, fun, arity, path_hint) do
     higher_arities =
-      index.by_name_arity
-      |> Enum.filter(fn {{f, a}, _nodes} -> f == fun and a > arity end)
-      |> Enum.flat_map(fn {_key, nodes} -> nodes end)
+      index.by_name
+      |> Map.get(fun, [])
+      |> Enum.filter(&(&1.meta[:arity] > arity))
 
     candidates =
       Enum.filter(higher_arities, fn node ->
