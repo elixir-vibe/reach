@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Dead-code analysis and the redundant-computation smell now resolve default effect plugins once per run instead of probing every framework module through the code server for each node, making `mix reach.check --dead-code` about 4× faster.
+
 ## 2.8.4 - 2026-09-13
 
 ### Fixed

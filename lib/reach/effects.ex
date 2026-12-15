@@ -181,6 +181,16 @@ defmodule Reach.Effects do
     do: classification(:unknown, :unknown, :low, reason: :unsupported_node)
 
   @doc """
+  Returns the plugins used when classification receives no explicit plugin list.
+
+  Resolving them probes every known framework module, so callers that classify
+  many nodes should resolve them once and pass the list to `classify/2` or
+  `pure?/2`.
+  """
+  @spec default_plugins() :: [module()]
+  def default_plugins, do: resolve_plugins(nil)
+
+  @doc """
   Returns true if the node is pure (no side effects).
   """
   @spec pure?(Node.t(), [module()] | nil) :: boolean()
