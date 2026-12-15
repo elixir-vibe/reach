@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Resolving a call to a function with default arguments now uses a by-name index instead of scanning every function, making parameter-shape evidence about 3× faster.
+
 ## 2.8.4 - 2026-09-13
 
 ### Fixed
