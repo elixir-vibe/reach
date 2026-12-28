@@ -84,7 +84,7 @@ defmodule Reach.MixProject do
 
   defp deps do
     [
-      {:libgraph, "~> 0.16.0"},
+      {:libgraph, "~> 0.16.0 or ~> 0.17.0"},
       {:program_facts, "~> 0.2.0", only: [:dev, :test], runtime: false},
       {:stream_data, "~> 1.0", only: [:test, :dev]},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
