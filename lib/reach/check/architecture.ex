@@ -95,13 +95,29 @@ defmodule Reach.Check.Architecture do
   end
 
   def glob_match?(value, pattern) do
-    pattern_regex =
-      pattern
-      |> Regex.escape()
-      |> String.replace("\\*\\*", ".*")
-      |> String.replace("\\*", "[^/]*")
+    Regex.match?(glob_regex(pattern), value)
+  end
 
-    Regex.match?(~r/^#{pattern_regex}$/, value)
+  # A check matches every call node against every pattern, so compiling the pattern on each
+  # call took most of `--arch`'s time on a large project. Each pattern compiles once per VM.
+  defp glob_regex(pattern) do
+    key = {__MODULE__, :glob_regex, pattern}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        source =
+          pattern
+          |> Regex.escape()
+          |> String.replace("\\*\\*", ".*")
+          |> String.replace("\\*", "[^/]*")
+
+        regex = Regex.compile!("^" <> source <> "$")
+        :persistent_term.put(key, regex)
+        regex
+
+      regex ->
+        regex
+    end
   end
 
   def function_effects(func, plugins \\ nil) do
